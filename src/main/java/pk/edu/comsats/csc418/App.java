@@ -28,10 +28,18 @@ public class App {
         server.createContext("/multiply", ex -> calc(ex, "multiply"));
         server.createContext("/divide", ex -> calc(ex, "divide"));
         server.createContext("/metrics", App::metrics);
-        // TODO (R1): add the /score endpoint with your personal formula
+        server.createContext("/score", App::score);
 
         server.start();
         System.out.println("ShopCalc running on port 8080");
+    }
+        private static void score(HttpExchange ex) throws IOException {
+        try {
+            int x = Integer.parseInt(query(ex.getRequestURI().getRawQuery()).get("x"));
+            send(ex, "/score", 200, CALC.score(x) + "\n");
+        } catch (NumberFormatException e) {
+            send(ex, "/score", 400, "Error: x must be a number\n");
+        }
     }
 
     private static void calc(HttpExchange ex, String op) throws IOException {
