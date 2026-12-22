@@ -1,0 +1,81 @@
+- hosts: localhost
+  connection: local
+  become: true
+  vars:
+    ne_ver: "1.9.1"
+    prom_ver: "3.5.0"
+    scrape_interval: 15s
+    scrape_targets:
+      - { job: node, target: "localhost:9100" }
+      - { job: shopcalc, target: "localhost:8046" }
+  tasks:
+    - name: Create users
+      user: { name: "{{ item }}", system: true, shell: /sbin/nologin }
+      loop: [node_exporter, prometheus]
+
+    - name: Download archives
+      get_url:
+        url: "https://github.com/prometheus/{{ item.n }}/releases/download/v{{ item.v }}/{{ item.n }}-{{ item.v }}.linux-amd64.tar.gz"
+        dest: "/opt/{{ item.n }}-{{ item.v }}.tar.gz"
+      loop:
+        - { n: node_exporter, v: "{{ ne_ver }}" }
+        - { n: prometheus, v: "{{ prom_ver }}" }
+
+    - name: Extract archives
+      unarchive:
+        src: "/opt/{{ item }}.tar.gz"
+        dest: /opt
+        remote_src: true
+        creates: "/opt/{{ item }}.linux-amd64"
+      loop: ["node_exporter-{{ ne_ver }}", "prometheus-{{ prom_ver }}"]
+
+    - name: Install binaries
+      copy: { src: "{{ item.s }}", dest: "/usr/local/bin/{{ item.d }}", mode: "0755", remote_src: true }
+      loop:
+        - { s: "/opt/node_exporter-{{ ne_ver }}.linux-amd64/node_exporter", d: node_exporter }
+        - { s: "/opt/prometheus-{{ prom_ver }}.linux-amd64/prometheus", d: prometheus }
+        - { s: "/opt/prometheus-{{ prom_ver }}.linux-amd64/promtool", d: promtool }
+
+    - name: Create directories
+      file: { path: "{{ item }}", state: directory, owner: prometheus }
+      loop: [/etc/prometheus, /var/lib/prometheus]
+
+    - name: Install alert rules
+      copy:
+        src: alert.rules.yml
+        dest: /etc/prometheus/alert.rules.yml
+        validate: /usr/local/bin/promtool check rules %s
+      notify: Restart Prometheus
+
+    - name: Generate Prometheus config
+      template:
+        src: prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+        validate: /usr/local/bin/promtool check config %s
+      notify: Restart Prometheus
+
+    - name: Create service files
+      copy:
+        dest: "/etc/systemd/system/{{ item.n }}.service"
+        content: |
+          [Unit]
+          Description={{ item.n }}
+          After=network.target
+          [Service]
+          User={{ item.n }}
+          ExecStart={{ item.cmd }}
+          Restart=on-failure
+          [Install]
+          WantedBy=multi-user.target
+      loop:
+        - { n: node_exporter, cmd: /usr/local/bin/node_exporter }
+        - { n: prometheus, cmd: "/usr/local/bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus" }
+      notify: Restart Prometheus
+
+    - name: Start services
+      systemd: { name: "{{ item }}", state: started, enabled: true, daemon_reload: true }
+      loop: [node_exporter, prometheus]
+
+  handlers:
+    - name: Restart Prometheus
+      systemd: { name: prometheus, state: restarted, daemon_reload: true }
